@@ -1,0 +1,59 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Run tests
+        run: make test
+
+      - name: Build binaries
+        run: make release
+
+      - name: Package release assets
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          asset_prefix="agy-cliproxyapi-${GITHUB_REF_NAME}"
+
+          for platform in darwin-arm64 darwin-amd64 linux-arm64 linux-amd64; do
+            tar -C dist -czf "release/${asset_prefix}-${platform}.tar.gz" \
+              "agy-cliproxyapi-${platform}"
+          done
+
+          zip -q -j "release/${asset_prefix}-windows-amd64.zip" \
+            dist/agy-cliproxyapi-windows-amd64.exe
+
+          cd release
+          shasum -a 256 *.tar.gz *.zip > SHA256SUMS
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" release/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes \
+            --verify-tag

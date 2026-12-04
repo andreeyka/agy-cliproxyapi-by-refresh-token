@@ -1,0 +1,5 @@
+/dist/
+/.tmp/
+/antigravity-*.json
+/auth.json
+*.tmp
