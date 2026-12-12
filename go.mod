@@ -1,4 +1,4 @@
-module agy-cliproxyapi-by-refresh-token
+module github.com/andreeyka/agygate
 
 go 1.22
 

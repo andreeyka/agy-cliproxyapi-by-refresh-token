@@ -1,24 +1,25 @@
-package main
+package credentials
 
 import (
 	"errors"
 	"fmt"
+	"net/mail"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 )
 
-const agyTokenFileName = "antigravity-oauth-token"
+const AgyTokenFileName = "antigravity-oauth-token"
 
 var errProtectedLogin = errors.New("the existing agy login is protected even with --force. Choose a separate export file")
 
-func isAgyTokenFile(path string) bool {
-	return strings.EqualFold(strings.TrimRight(filepath.Base(path), " ."), agyTokenFileName)
+func IsAgyTokenFile(path string) bool {
+	return strings.EqualFold(strings.TrimRight(filepath.Base(path), " ."), AgyTokenFileName)
 }
 
 // A missing destination always requires exclusive creation, even with --force.
-func mayReplaceDestination(path string, force bool) (bool, error) {
+func MayReplaceDestination(path string, force bool) (bool, error) {
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
@@ -36,11 +37,11 @@ func mayReplaceDestination(path string, force bool) (bool, error) {
 			return false, fmt.Errorf("resolve destination: %w", err)
 		}
 	}
-	if isAgyTokenFile(path) {
+	if IsAgyTokenFile(path) {
 		return false, errProtectedLogin
 	}
 	if !force {
-		return false, fmt.Errorf("destination already exists (use --force): %s", path)
+		return false, fmt.Errorf("file already exists: %s. Use --force to overwrite it", path)
 	}
 	// The active login may itself be a symlink pointing at the export.
 	// Compare file identities without reading either credential.
@@ -48,7 +49,7 @@ func mayReplaceDestination(path string, force bool) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("locate agy login before replacing export: %w", err)
 	}
-	active, err := os.Stat(filepath.Join(home, ".gemini", "antigravity-cli", agyTokenFileName))
+	active, err := os.Stat(filepath.Join(home, ".gemini", "antigravity-cli", AgyTokenFileName))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, fmt.Errorf("check agy login before replacing export: %w", err)
 	}
@@ -58,12 +59,12 @@ func mayReplaceDestination(path string, force bool) (bool, error) {
 	return true, nil
 }
 
-func writeCredential(data []byte, output string, force bool) (string, error) {
+func WriteCredential(data []byte, output string, force bool) (string, error) {
 	destination, err := filepath.Abs(output)
 	if err != nil {
 		return "", err
 	}
-	replace, err := mayReplaceDestination(destination, force)
+	replace, err := MayReplaceDestination(destination, force)
 	if err != nil {
 		return "", err
 	}
@@ -125,4 +126,17 @@ func writePrivateFile(file *os.File, data []byte) error {
 		return fmt.Errorf("write private credential: %w", err)
 	}
 	return closeErr
+}
+
+func FileName(email string) (string, error) {
+	address, err := mail.ParseAddress(email)
+	if email == "" || len(email) > 240 || strings.Count(email, "@") != 1 || strings.Contains(email, "..") || strings.ContainsAny(email, `/\\:*?"<>|`) || err != nil || address.Address != email || address.Name != "" {
+		return "", errors.New("Google UserInfo returned an email that is unsafe for a credential filename")
+	}
+	for _, char := range email {
+		if char < '!' || char > '~' {
+			return "", errors.New("Google UserInfo returned an email that is unsafe for a credential filename")
+		}
+	}
+	return "antigravity-" + email + ".json", nil
 }

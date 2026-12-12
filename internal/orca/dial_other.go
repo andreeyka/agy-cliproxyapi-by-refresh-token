@@ -1,12 +1,12 @@
 //go:build !windows
 
-package main
+package orca
 
 import (
 	"io"
 	"net"
 )
 
-func dialOrca(endpoint string) (io.ReadWriteCloser, error) {
+func dial(endpoint string) (io.ReadWriteCloser, error) {
 	return net.Dial("unix", endpoint)
 }

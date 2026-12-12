@@ -1,6 +1,6 @@
 //go:build !windows
 
-package main
+package cli
 
 import (
 	"bufio"
@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/andreeyka/agygate/internal/antigravity"
 )
 
 // fakeOrca answers like Orca's runtime, reading agy's login file the way
@@ -167,7 +169,7 @@ func orcaTestHome(t *testing.T, existing bool) string {
 	return path
 }
 
-func runOrca(t *testing.T, client *Client) (string, error) {
+func runOrca(t *testing.T, client *antigravity.Client) (string, error) {
 	t.Helper()
 	var out, log bytes.Buffer
 	err := run([]string{"--orca"}, nil, &out, &log, client, fixedNow)
@@ -222,8 +224,9 @@ func TestOrcaAddKeepsCurrentLogin(t *testing.T) {
 func TestOrcaAddWhenSignedOut(t *testing.T) {
 	path := orcaTestHome(t, false)
 	orca := startFakeOrca(t, path)
-	if _, err := runOrca(t, agyTestClient(t, nil)); err != nil {
-		t.Fatal(err)
+	log, err := runOrca(t, agyTestClient(t, nil))
+	if err != nil || !strings.Contains(log, "This account is now active in agy.") {
+		t.Fatalf("missing sign-in confirmation: %q, %v", log, err)
 	}
 	accounts, calls := orca.snapshot()
 	if strings.Join(accounts, ",") != "new@example.com" || len(calls) != 2 {
@@ -258,7 +261,7 @@ func TestOrcaAddAlreadySaved(t *testing.T) {
 }
 
 func TestOrcaAddRefusesBeforeOAuth(t *testing.T) {
-	blocked := NewClient()
+	blocked := antigravity.NewClient()
 	blocked.HTTP.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
 		t.Fatal("attempted OAuth")
 		return nil, nil
@@ -321,7 +324,8 @@ func TestOrcaAddWarnsAboutRunningAgy(t *testing.T) {
 		err      error
 		want     string
 	}{
-		{existing: true, count: 2, want: "agy is running (2 process(es))"},
+		{existing: true, count: 1, want: "1 agy process is running"},
+		{existing: true, count: 2, want: "2 agy processes are running"},
 		{existing: true, err: errors.New("no ps"), want: "could not check"},
 		{existing: true},
 		{existing: false, count: 2}, // nothing is switched back and forth

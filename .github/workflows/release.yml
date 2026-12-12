@@ -35,15 +35,15 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release
-          asset_prefix="agy-cliproxyapi-${GITHUB_REF_NAME}"
+          asset_prefix="agygate-${GITHUB_REF_NAME}"
 
           for platform in darwin-arm64 darwin-amd64 linux-arm64 linux-amd64; do
-            tar -C dist -czf "release/${asset_prefix}-${platform}.tar.gz" \
-              "agy-cliproxyapi-${platform}"
+            tar -C "dist/${platform}" -czf "release/${asset_prefix}-${platform}.tar.gz" \
+              agygate
           done
 
           zip -q -j "release/${asset_prefix}-windows-amd64.zip" \
-            dist/agy-cliproxyapi-windows-amd64.exe
+            dist/windows-amd64/agygate.exe
 
           cd release
           shasum -a 256 *.tar.gz *.zip > SHA256SUMS
@@ -54,6 +54,6 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" release/* \
             --repo "$GITHUB_REPOSITORY" \
-            --title "$GITHUB_REF_NAME" \
+            --title "AgyGate $GITHUB_REF_NAME" \
             --generate-notes \
             --verify-tag

@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"fmt"
@@ -53,11 +53,16 @@ var countAgyProcesses = func() (int, error) {
 // when no agy session is running.
 func agyRunningWarning(email string) string {
 	count, err := countAgyProcesses()
-	if err != nil {
-		return fmt.Sprintf("Warning: could not check for running agy sessions. agy sessions started in the next few seconds may sign in as %s.\n", email)
-	}
-	if count == 0 {
+	var status string
+	switch {
+	case err != nil:
+		status = "could not check for running agy sessions"
+	case count == 0:
 		return ""
+	case count == 1:
+		status = "1 agy process is running"
+	default:
+		status = fmt.Sprintf("%d agy processes are running", count)
 	}
-	return fmt.Sprintf("Warning: agy is running (%d process(es)). agy sessions started in the next few seconds may sign in as %s. If a running session changes its login meanwhile, the switch stops and nothing is lost.\n", count, email)
+	return fmt.Sprintf("Warning: %s. New sessions may sign in as %s until the account switch finishes.\n", status, email)
 }
