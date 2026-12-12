@@ -117,3 +117,14 @@ func TestModeFlagCombinations(t *testing.T) {
 		}
 	}
 }
+
+func TestVersionDoesNotReadToken(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_REFRESH_TOKEN", "")
+	var stdout, stderr bytes.Buffer
+	input := strings.NewReader("private-token")
+	err := run([]string{"--version"}, input, &stdout, &stderr, nil, fixedNow)
+	if err != nil || !strings.HasPrefix(stdout.String(), "AgyGate ") || strings.TrimSpace(stdout.String()) == "AgyGate" ||
+		input.Len() != len("private-token") || stderr.Len() != 0 {
+		t.Fatalf("version output: %q, stderr: %q, err: %v", stdout.String(), stderr.String(), err)
+	}
+}

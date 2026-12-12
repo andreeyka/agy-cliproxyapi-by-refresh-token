@@ -1,8 +1,9 @@
 GO ?= go
+GORELEASER ?= goreleaser
 BINARY := agygate
 BUILD_FLAGS := -trimpath -ldflags="-s -w"
 
-.PHONY: build test release clean
+.PHONY: build test release snapshot verify-packages clean
 
 build:
 	mkdir -p dist
@@ -11,13 +12,15 @@ build:
 test:
 	$(GO) test ./...
 
-release:
-	mkdir -p dist
-	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 $(GO) build $(BUILD_FLAGS) -o dist/darwin-arm64/$(BINARY) .
-	CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 $(GO) build $(BUILD_FLAGS) -o dist/darwin-amd64/$(BINARY) .
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build $(BUILD_FLAGS) -o dist/linux-arm64/$(BINARY) .
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build $(BUILD_FLAGS) -o dist/linux-amd64/$(BINARY) .
-	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) build $(BUILD_FLAGS) -o dist/windows-amd64/$(BINARY).exe .
+# Keep the previous local entry point. Only the tag workflow publishes.
+release: snapshot
+
+snapshot:
+	$(GORELEASER) check
+	$(GORELEASER) release --snapshot --clean
+
+verify-packages: snapshot
+	bash scripts/verify-packages.sh
 
 clean:
 	rm -rf dist

@@ -10,14 +10,39 @@ Use an Antigravity refresh token to export credentials for CLIProxyAPI, add an a
 
 ## Install
 
-With Go 1.22 or later, install the current version from `main` and check that the Go binary directory is on your `PATH`.
+### Homebrew on macOS and Linux
 
 ```sh
-go install github.com/andreeyka/agygate@main
-agygate --help
+brew install andreeyka/tap/agygate
 ```
 
-[GitHub Releases](https://github.com/andreeyka/agygate/releases) include archives for macOS and Linux (arm64 and amd64) and Windows (amd64). Releases through v0.2.1 use the previous executable name. Use the command above for the renamed CLI.
+### Scoop on Windows
+
+```powershell
+scoop bucket add andreeyka https://github.com/andreeyka/scoop-bucket
+scoop install andreeyka/agygate
+```
+
+### Go
+
+With Go 1.22 or later, install the latest stable release and make sure the Go binary directory is on your `PATH`.
+
+```sh
+go install github.com/andreeyka/agygate@latest
+```
+
+### Direct downloads and Linux packages
+
+Download the archive for your system from [GitHub Releases](https://github.com/andreeyka/agygate/releases/latest). Verify its SHA-256 digest against `SHA256SUMS`, then extract `agygate` or `agygate.exe` into a directory on your `PATH`. Archives support macOS and Linux (amd64 and arm64) and Windows (amd64).
+
+Releases after v0.3.0 also include DEB and RPM packages for Linux. Download the matching package and run the appropriate command from the download directory, replacing the filename with the one you downloaded.
+
+```sh
+sudo apt install ./agygate-vVERSION-linux-amd64.deb
+sudo dnf install ./agygate-vVERSION-linux-amd64.rpm
+```
+
+Run `agygate --help` to check the installation. Builds after v0.3.0 also support `agygate --version`.
 
 ## Quick start
 
@@ -93,4 +118,14 @@ make test
 
 The root command delegates to `internal/cli`. The other internal packages handle Google OAuth and Cloud Code (`antigravity`), credential formats and storage (`credentials`), and communication with the local Orca runtime (`orca`). Tests use local test servers and mock credentials.
 
-`make release` builds all five targets under `dist/<os>-<arch>/` locally. Pushing a `v*` tag runs the GitHub Actions release workflow, which tests the code, packages the binaries, and publishes the archives with `SHA256SUMS`.
+### Packaging
+
+Install GoReleaser v2 (CI uses v2.20.6). Run `make snapshot` or `make release` to build locally without publishing. Both commands replace the contents of `dist/release/`. On Linux amd64 with Bash, jq, Python 3 and dpkg installed, `make verify-packages` also checks the archive names, checksums, Debian package contents, and version output.
+
+A push of a `v*` tag triggers publication through GoReleaser. A release contains five archives, two DEB packages, two RPM packages, and `SHA256SUMS`. Keep the archive names stable because the package managers use them to locate downloads.
+
+The [Homebrew tap](https://github.com/andreeyka/homebrew-tap) and [Scoop bucket](https://github.com/andreeyka/scoop-bucket) check for stable releases hourly. Each repository verifies its own downloads and updates its catalog with its own GitHub Actions token. To refresh immediately, run the AgyGate workflow in that repository.
+
+## License
+
+AgyGate is available under the [MIT License](LICENSE). Bundled dependencies retain their [original licenses](THIRD_PARTY_NOTICES).
