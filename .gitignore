@@ -5,4 +5,8 @@ orca-*.json
 antigravity-oauth-token
 /auth.json
 *.tmp
-/agy-cliproxyapi-by-refresh-token
+/agygate
+/agygate.exe
+/release/
+/token.txt
+/antigravity-oauth-token.backup-*

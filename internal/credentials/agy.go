@@ -1,4 +1,4 @@
-package main
+package credentials
 
 import (
 	"bytes"
@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/zalando/go-keyring"
 )
@@ -19,35 +20,35 @@ const (
 	agyKeyringUser    = "antigravity"
 )
 
-var errAgyLoginChanged = errors.New("the agy login changed while the token was being exchanged. Nothing was replaced; run the command again")
+var ErrAgyLoginChanged = errors.New("the agy login changed during the operation. Check the current account and try again")
 
-// agyStore is the place agy reads its current login from.
-type agyStore struct {
-	path   string // token file
+// AgyStore is the place agy reads its current login from.
+type AgyStore struct {
+	Path   string // token file
 	native bool   // the host keyring takes precedence over the file
 }
 
-// agyState is a snapshot of the current login, used to detect a concurrent change.
-type agyState struct {
-	exists bool
+// AgyState is a snapshot of the current login, used to detect a concurrent change.
+type AgyState struct {
+	Exists bool
 	native bool // the login is (or will be) kept in the system keyring
-	data   []byte
+	Data   []byte
 }
 
-func (state agyState) location(store agyStore) string {
+func (state AgyState) Location(store AgyStore) string {
 	if state.native {
 		return "system keyring"
 	}
-	return store.path
+	return store.Path
 }
 
-func currentAgyStore() (agyStore, error) {
+func CurrentAgyStore() (AgyStore, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return agyStore{}, fmt.Errorf("locate agy login: %w", err)
+		return AgyStore{}, fmt.Errorf("locate agy login: %w", err)
 	}
-	return agyStore{
-		path:   filepath.Join(home, ".gemini", "antigravity-cli", agyTokenFileName),
+	return AgyStore{
+		Path:   filepath.Join(home, ".gemini", "antigravity-cli", AgyTokenFileName),
 		native: !agyUsesFileStore(),
 	}, nil
 }
@@ -99,8 +100,8 @@ func agyUsesFileStore() bool {
 	return false
 }
 
-func (store agyStore) readFile() ([]byte, bool, error) {
-	info, err := os.Lstat(store.path)
+func (store AgyStore) readFile() ([]byte, bool, error) {
+	info, err := os.Lstat(store.Path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, false, nil
 	}
@@ -108,9 +109,9 @@ func (store agyStore) readFile() ([]byte, bool, error) {
 		return nil, false, fmt.Errorf("check agy login: %w", err)
 	}
 	if !info.Mode().IsRegular() {
-		return nil, false, fmt.Errorf("agy login is not a regular file: %s", store.path)
+		return nil, false, fmt.Errorf("agy login is not a regular file: %s", store.Path)
 	}
-	data, err := os.ReadFile(store.path)
+	data, err := os.ReadFile(store.Path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, false, nil
 	}
@@ -120,39 +121,39 @@ func (store agyStore) readFile() ([]byte, bool, error) {
 	return data, true, nil
 }
 
-// inspect reports where agy currently reads its login from, as agy itself
+// Inspect reports where agy currently reads its login from, as agy itself
 // does: the keyring when it holds a login, otherwise the token file.
-func (store agyStore) inspect() (agyState, error) {
+func (store AgyStore) Inspect() (AgyState, error) {
 	if store.native {
-		marker := filepath.Join(filepath.Dir(store.path), "cache", "antigravity-keyring-unavailable")
+		marker := filepath.Join(filepath.Dir(store.Path), "cache", "antigravity-keyring-unavailable")
 		if _, err := os.Stat(marker); err == nil {
-			return agyState{}, errors.New("agy recently fell back from the system keyring to its file, so the current login store is unclear. Run agy once and try again")
+			return AgyState{}, errors.New("agy recently fell back from the system keyring to its file, so the current login store is unclear. Run agy once and try again")
 		}
 		secret, err := keyring.Get(agyKeyringService, agyKeyringUser)
 		if err == nil {
-			return agyState{exists: true, native: true, data: []byte(secret)}, nil
+			return AgyState{Exists: true, native: true, Data: []byte(secret)}, nil
 		}
 		if !errors.Is(err, keyring.ErrNotFound) {
-			return agyState{}, fmt.Errorf("read agy login from the system keyring (unlock it and try again): %w", err)
+			return AgyState{}, fmt.Errorf("read agy login from the system keyring (unlock it and try again): %w", err)
 		}
 	}
 	data, exists, err := store.readFile()
 	if err != nil {
-		return agyState{}, err
+		return AgyState{}, err
 	}
 	// With no login anywhere, a native host gets a keyring login, as from agy login.
-	return agyState{exists: exists, native: store.native && !exists, data: data}, nil
+	return AgyState{Exists: exists, native: store.native && !exists, Data: data}, nil
 }
 
-// install replaces the login only if it still matches the snapshot taken
+// Install replaces the login only if it still matches the snapshot taken
 // before the token exchange.
-func (store agyStore) install(expected agyState, data []byte) error {
-	current, err := store.inspect()
+func (store AgyStore) Install(expected AgyState, data []byte) error {
+	current, err := store.Inspect()
 	if err != nil {
 		return err
 	}
-	if current.exists != expected.exists || current.native != expected.native || !bytes.Equal(current.data, expected.data) {
-		return errAgyLoginChanged
+	if current.Exists != expected.Exists || current.native != expected.native || !bytes.Equal(current.Data, expected.Data) {
+		return ErrAgyLoginChanged
 	}
 	if current.native {
 		if err := keyring.Set(agyKeyringService, agyKeyringUser, string(data)); err != nil {
@@ -163,8 +164,8 @@ func (store agyStore) install(expected agyState, data []byte) error {
 	return store.writeFile(current, data)
 }
 
-func (store agyStore) writeFile(current agyState, data []byte) error {
-	parent := filepath.Dir(store.path)
+func (store AgyStore) writeFile(current AgyState, data []byte) error {
+	parent := filepath.Dir(store.Path)
 	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return fmt.Errorf("create agy directory: %w", err)
 	}
@@ -176,24 +177,24 @@ func (store agyStore) writeFile(current agyState, data []byte) error {
 	if err := writePrivateFile(tmp, data); err != nil {
 		return err
 	}
-	if !current.exists {
+	if !current.Exists {
 		// Publish only if agy has not created a login in the meantime.
-		err = os.Link(tmp.Name(), store.path)
+		err = os.Link(tmp.Name(), store.Path)
 		if errors.Is(err, os.ErrExist) {
-			return errAgyLoginChanged
+			return ErrAgyLoginChanged
 		}
 		if err != nil {
-			err = createExclusiveCopy(store.path, data)
+			err = createExclusiveCopy(store.Path, data)
 			if errors.Is(err, os.ErrExist) {
-				return errAgyLoginChanged
+				return ErrAgyLoginChanged
 			}
 		}
 	} else {
 		// Recheck right before the atomic replacement.
-		if latest, exists, readErr := store.readFile(); readErr != nil || !exists || !bytes.Equal(latest, current.data) {
-			return errors.Join(errAgyLoginChanged, readErr)
+		if latest, exists, readErr := store.readFile(); readErr != nil || !exists || !bytes.Equal(latest, current.Data) {
+			return errors.Join(ErrAgyLoginChanged, readErr)
 		}
-		err = os.Rename(tmp.Name(), store.path)
+		err = os.Rename(tmp.Name(), store.Path)
 	}
 	if err != nil {
 		return fmt.Errorf("save agy login: %w", err)
@@ -201,14 +202,14 @@ func (store agyStore) writeFile(current agyState, data []byte) error {
 	return nil
 }
 
-// remove signs agy out again, only if the login is still the expected one.
-func (store agyStore) remove(expected agyState) error {
-	current, err := store.inspect()
+// Remove signs agy out again, only if the login is still the expected one.
+func (store AgyStore) Remove(expected AgyState) error {
+	current, err := store.Inspect()
 	if err != nil {
 		return err
 	}
-	if !current.exists || current.native != expected.native || !bytes.Equal(current.data, expected.data) {
-		return errAgyLoginChanged
+	if !current.Exists || current.native != expected.native || !bytes.Equal(current.Data, expected.Data) {
+		return ErrAgyLoginChanged
 	}
 	if current.native {
 		if err := keyring.Delete(agyKeyringService, agyKeyringUser); err != nil {
@@ -216,19 +217,19 @@ func (store agyStore) remove(expected agyState) error {
 		}
 		return nil
 	}
-	if err := os.Remove(store.path); err != nil {
+	if err := os.Remove(store.Path); err != nil {
 		return fmt.Errorf("remove agy login: %w", err)
 	}
 	return nil
 }
 
-// backup keeps the replaced login next to agy's token file.
-func (store agyStore) backup(state agyState, now func() string) (string, error) {
-	if err := os.MkdirAll(filepath.Dir(store.path), 0o700); err != nil {
+// Backup keeps the replaced login next to agy's token file.
+func (store AgyStore) Backup(state AgyState, now time.Time) (string, error) {
+	if err := os.MkdirAll(filepath.Dir(store.Path), 0o700); err != nil {
 		return "", fmt.Errorf("create agy directory: %w", err)
 	}
-	path := store.path + ".backup-" + now()
-	if err := createExclusiveCopy(path, state.data); err != nil {
+	path := store.Path + ".backup-" + now.UTC().Format("20060102T150405Z")
+	if err := createExclusiveCopy(path, state.Data); err != nil {
 		return "", fmt.Errorf("back up the current agy login: %w", err)
 	}
 	return path, nil

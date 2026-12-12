@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"bytes"
@@ -6,39 +6,15 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/andreeyka/agygate/internal/antigravity"
+	"github.com/andreeyka/agygate/internal/credentials"
 )
-
-func fixedNow() time.Time {
-	return time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
-}
-
-func testClient(server *httptest.Server) *Client {
-	client := NewClient()
-	client.Endpoints = Endpoints{
-		Token:          server.URL + "/token",
-		UserInfo:       server.URL + "/userinfo",
-		CloudCode:      server.URL,
-		DailyCloudCode: server.URL,
-	}
-	client.Sleep = func(time.Duration) {}
-	return client
-}
-
-func writeJSON(t *testing.T, writer http.ResponseWriter, status int, payload any) {
-	t.Helper()
-	writer.Header().Set("Content-Type", "application/json")
-	writer.WriteHeader(status)
-	if err := json.NewEncoder(writer).Encode(payload); err != nil {
-		t.Errorf("write mock response: %v", err)
-	}
-}
 
 func TestRunCreatesCompleteCredential(t *testing.T) {
 	var requests int
@@ -52,7 +28,7 @@ func TestRunCreatesCompleteCredential(t *testing.T) {
 			if request.Form.Get("grant_type") != "refresh_token" || request.Form.Get("refresh_token") != "refresh-input" {
 				t.Fatalf("unexpected token form: %v", request.Form)
 			}
-			if request.Form.Get("client_id") != clientID || request.Form.Get("client_secret") != clientSecret {
+			if request.Form.Get("client_id") == "" || request.Form.Get("client_secret") == "" {
 				t.Fatal("OAuth client credentials were not sent")
 			}
 			writeJSON(t, writer, http.StatusOK, map[string]any{
@@ -100,11 +76,11 @@ func TestRunCreatesCompleteCredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var credential Credential
+	var credential credentials.ProxyCredential
 	if err := json.Unmarshal(data, &credential); err != nil {
 		t.Fatal(err)
 	}
-	expected := Credential{
+	expected := credentials.ProxyCredential{
 		Type:         "antigravity",
 		AccessToken:  "access-output",
 		RefreshToken: "refresh-input",
@@ -177,7 +153,7 @@ func TestRunProxyRotatesTokenAndOnboardsProject(t *testing.T) {
 	if err := run([]string{"--cpa", "-t", "old-refresh", "--stdout"}, strings.NewReader(""), &stdout, io.Discard, testClient(server), fixedNow); err != nil {
 		t.Fatal(err)
 	}
-	var credential Credential
+	var credential credentials.ProxyCredential
 	if err := json.Unmarshal(stdout.Bytes(), &credential); err != nil {
 		t.Fatal(err)
 	}
@@ -208,59 +184,6 @@ func TestOAuthErrorIsReturnedWithoutCredential(t *testing.T) {
 	}
 }
 
-func TestWriteCredentialRequiresForceToOverwrite(t *testing.T) {
-	output := filepath.Join(tempHome(t), "credential.json")
-	first := []byte(`{"refresh_token":"first"}`)
-	if _, err := writeCredential(first, output, false); err != nil {
-		t.Fatal(err)
-	}
-	second := []byte(`{"refresh_token":"second"}`)
-	if _, err := writeCredential(second, output, false); err == nil || !strings.Contains(err.Error(), "--force") {
-		t.Fatalf("unexpected overwrite error: %v", err)
-	}
-	if _, err := writeCredential(second, output, true); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(output)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var saved Credential
-	if err := json.Unmarshal(data, &saved); err != nil {
-		t.Fatal(err)
-	}
-	if saved.RefreshToken != "second" {
-		t.Fatalf("got refresh token %q, want second", saved.RefreshToken)
-	}
-}
-
-func TestCredentialFileNameValidation(t *testing.T) {
-	name, err := credentialFileName("person@example.com")
-	if err != nil || name != "antigravity-person@example.com.json" {
-		t.Fatalf("unexpected filename %q, error %v", name, err)
-	}
-	for _, email := range []string{"../person@example.com", "person..name@example.com", "person@example.com/evil"} {
-		if _, err := credentialFileName(email); err == nil {
-			t.Fatalf("unsafe email was accepted: %q", email)
-		}
-	}
-}
-
-func TestHelpDoesNotMakeRequests(t *testing.T) {
-	var stdout bytes.Buffer
-	client := NewClient()
-	client.HTTP = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
-		t.Fatal("unexpected HTTP request")
-		return nil, nil
-	})}
-	if err := run([]string{"--help"}, strings.NewReader(""), &stdout, io.Discard, client, fixedNow); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(stdout.String(), "CLIProxyAPI") {
-		t.Fatalf("unexpected help: %s", stdout.String())
-	}
-}
-
 func TestRefreshTokenFromStdin(t *testing.T) {
 	t.Setenv("ANTIGRAVITY_REFRESH_TOKEN", "")
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -288,7 +211,7 @@ func TestRefreshTokenFromStdin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var credential Credential
+	var credential credentials.ProxyCredential
 	if err := json.Unmarshal(stdout.Bytes(), &credential); err != nil {
 		t.Fatal(err)
 	}
@@ -297,19 +220,59 @@ func TestRefreshTokenFromStdin(t *testing.T) {
 	}
 }
 
-type roundTripFunc func(*http.Request) (*http.Response, error)
+func TestProtectedLoginCanOnlyBeCreatedOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "antigravity-oauth-token")
+	start := make(chan struct{})
+	type result struct {
+		data string
+		err  error
+	}
+	results := make(chan result, 2)
+	for _, data := range []string{"first login", "second login"} {
+		go func(data string) {
+			<-start
+			_, err := credentials.WriteCredential([]byte(data), path, true)
+			results <- result{data, err}
+		}(data)
+	}
+	close(start)
+	first, second := <-results, <-results
+	if (first.err == nil) == (second.err == nil) {
+		t.Fatalf("want exactly one successful create: %v, %v", first.err, second.err)
+	}
+	want := first.data
+	if first.err != nil {
+		want = second.data
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != want {
+		t.Fatalf("winning login was not preserved: %v", err)
+	}
 
-func (function roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
-	return function(request)
+	client := antigravity.NewClient()
+	client.HTTP.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Fatal("attempted OAuth before declining to overwrite an existing agy login")
+		return nil, nil
+	})
+	err = run([]string{"--cpa", "--force", "-t", "unused", "-o", path}, nil, io.Discard, io.Discard, client, fixedNow)
+	if err == nil || !strings.Contains(err.Error(), "--agy") {
+		t.Fatalf("expected a pointer to --agy: %v", err)
+	}
 }
 
-func TestTokenFormEncoding(t *testing.T) {
-	form := url.Values{"refresh_token": {"1//token+with/special=characters"}}
-	parsed, err := url.ParseQuery(form.Encode())
-	if err != nil {
-		t.Fatal(err)
+func TestProxyRefusesEmptyAgyLoginPath(t *testing.T) {
+	dir := tempHome(t)
+	path := filepath.Join(dir, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+	client := antigravity.NewClient()
+	client.HTTP.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Fatal("attempted OAuth with a proxy profile bound for the agy store")
+		return nil, nil
+	})
+	err := run([]string{"-t", "unused", "-o", path}, nil, io.Discard, io.Discard, client, fixedNow)
+	if err == nil || !strings.Contains(err.Error(), "--agy") {
+		t.Fatalf("expected a pointer to --agy: %v", err)
 	}
-	if parsed.Get("refresh_token") != "1//token+with/special=characters" {
-		t.Fatal("refresh token form encoding changed the token")
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatal("empty agy store was changed")
 	}
 }

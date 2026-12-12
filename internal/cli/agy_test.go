@@ -1,9 +1,8 @@
-package main
+package cli
 
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,17 +12,18 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zalando/go-keyring"
+	"github.com/andreeyka/agygate/internal/antigravity"
+	"github.com/andreeyka/agygate/internal/credentials"
 )
 
 func testAgyFile(t *testing.T) string {
 	t.Helper()
 	t.Setenv("SSH_CONNECTION", "test")
 	t.Setenv("ANTIGRAVITY_REFRESH_TOKEN", "private-input")
-	return filepath.Join(tempHome(t), ".gemini", "antigravity-cli", agyTokenFileName)
+	return filepath.Join(tempHome(t), ".gemini", "antigravity-cli", credentials.AgyTokenFileName)
 }
 
-func agyTestClient(t *testing.T, duringLogin func()) *Client {
+func agyTestClient(t *testing.T, duringLogin func()) *antigravity.Client {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -46,7 +46,7 @@ func agyTestClient(t *testing.T, duringLogin func()) *Client {
 func TestAgyInstall(t *testing.T) {
 	path := testAgyFile(t)
 	var out, log bytes.Buffer
-	install := func(client *Client, flags ...string) error {
+	install := func(client *antigravity.Client, flags ...string) error {
 		out.Reset()
 		log.Reset()
 		err := run(append([]string{"--agy"}, flags...), nil, &out, &log, client, fixedNow)
@@ -60,7 +60,7 @@ func TestAgyInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(path)
-	var saved agyLogin
+	var saved credentials.AgyLogin
 	if err != nil || json.Unmarshal(data, &saved) != nil || saved.IDTokenEmail != "new@example.com" ||
 		saved.AuthMethod != "consumer" || saved.Token.RefreshToken != "private-rotated" {
 		t.Fatal("agy login was not installed")
@@ -72,7 +72,7 @@ func TestAgyInstall(t *testing.T) {
 	if err := os.WriteFile(path, []byte("private-old"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	blocked := NewClient()
+	blocked := antigravity.NewClient()
 	blocked.HTTP.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
 		t.Fatal("attempted OAuth without consent")
 		return nil, nil
@@ -106,33 +106,6 @@ func TestAgyInstall(t *testing.T) {
 	}
 }
 
-func TestAgyConfirmation(t *testing.T) {
-	keyring.MockInit()
-	t.Cleanup(keyring.MockInit)
-	path := filepath.Join(tempHome(t), ".gemini", "antigravity-cli", agyTokenFileName)
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte("old"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	store := agyStore{path: path, native: true}
-	before, err := store.inspect()
-	if err != nil || !before.exists || before.native {
-		t.Fatal("file login next to an empty keyring was not detected")
-	}
-	for reply, want := range map[string]bool{"\n": false, "n\n": false, "y\n": true, "да\n": true} {
-		var prompt bytes.Buffer
-		got, err := confirm(lineReader(strings.NewReader(reply)), &prompt, "Replace?")
-		if err != nil || got != want || !strings.Contains(prompt.String(), "[y/N]") {
-			t.Errorf("reply %q: got %v, %v", reply, got, err)
-		}
-	}
-	if _, err := confirm(lineReader(strings.NewReader("")), io.Discard, "Replace?"); err == nil {
-		t.Error("closed input was treated as consent")
-	}
-}
-
 func TestAgyPreservesConcurrentLogin(t *testing.T) {
 	for _, existing := range []bool{true, false} {
 		path := testAgyFile(t)
@@ -159,36 +132,68 @@ func TestAgyPreservesConcurrentLogin(t *testing.T) {
 	}
 }
 
-func TestAgyKeyring(t *testing.T) {
-	keyring.MockInit()
-	t.Cleanup(keyring.MockInit)
-	path := filepath.Join(tempHome(t), ".gemini", "antigravity-cli", agyTokenFileName)
-	target := agyStore{path: path, native: true}
-	first, err := target.inspect()
-	if err != nil || first.exists || !first.native {
-		t.Fatalf("expected an empty system store: %v", err)
-	}
-	if err := target.install(first, []byte("test-new")); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := keyring.Get("gemini", "antigravity"); err != nil || got != "test-new" {
-		t.Fatal("did not save in the system keyring")
-	}
-	second, err := target.inspect()
-	if err != nil || !second.exists || !second.native {
-		t.Fatal("did not detect keyring login")
-	}
-	if err := target.install(first, []byte("stale")); err == nil {
-		t.Fatal("overwrote new keyring login")
-	}
-	if err := target.install(second, []byte("confirmed")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatal("created a file alongside a native login")
-	}
-	keyring.MockInitWithError(errors.New("locked"))
-	if _, err := target.inspect(); err == nil {
-		t.Fatal("treated an unavailable keychain as empty")
+func TestAgyLoginFormat(t *testing.T) {
+	for _, tc := range []struct {
+		name, oauth, wantRefresh, wantID string
+	}{
+		{"rotated", `{"access_token":"new-access","refresh_token":"new-refresh","token_type":"Bearer","expires_in":90,"id_token":"returned-id"}`, "new-refresh", "returned-id"},
+		{"unrotated", `{"access_token":"new-access","expires_in":90}`, "input-refresh", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := testAgyFile(t)
+			t.Setenv("ANTIGRAVITY_REFRESH_TOKEN", "")
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/token":
+					if r.FormValue("refresh_token") != "input-refresh" {
+						t.Error("wrong refresh token in exchange")
+					}
+					io.WriteString(w, tc.oauth)
+				case "/userinfo":
+					if r.Header.Get("Authorization") != "Bearer new-access" {
+						t.Error("wrong bearer token in email lookup")
+					}
+					io.WriteString(w, `{"email":"person@example.com"}`)
+				default:
+					t.Errorf("unexpected request for an agy login: %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+
+			if err := run([]string{"--agy"}, strings.NewReader("input-refresh\n"), io.Discard, io.Discard, testClient(server), fixedNow); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved := bytes.NewReader(data)
+			var profile struct {
+				Method string `json:"auth_method"`
+				Email  string `json:"id_token_email"`
+				ID     string `json:"id_token"`
+				Token  struct {
+					Access    string `json:"access_token"`
+					Refresh   string `json:"refresh_token"`
+					Type      string `json:"token_type"`
+					Expiry    string `json:"expiry"`
+					ExpiresIn int64  `json:"expires_in"`
+				} `json:"token"`
+			}
+			decoder := json.NewDecoder(saved)
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&profile); err != nil {
+				t.Fatal(err)
+			}
+			if profile.Method != "consumer" || profile.Email != "person@example.com" || profile.ID != tc.wantID ||
+				profile.Token.Access != "new-access" || profile.Token.Refresh != tc.wantRefresh || profile.Token.Type != "Bearer" ||
+				profile.Token.Expiry != "2026-12-04T12:01:30Z" || profile.Token.ExpiresIn != 90 {
+				t.Errorf("unexpected agy profile: %+v", profile)
+			}
+			if err := decoder.Decode(new(any)); err != io.EOF {
+				t.Error("the login should be a single JSON document")
+			}
+		})
 	}
 }

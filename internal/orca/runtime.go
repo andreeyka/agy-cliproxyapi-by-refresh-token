@@ -1,4 +1,5 @@
-package main
+// Package orca communicates with the local Orca runtime.
+package orca
 
 import (
 	"bufio"
@@ -15,33 +16,33 @@ import (
 	"time"
 )
 
-// orcaRuntime talks to the local Orca app the way its own CLI does: one JSON
+// Runtime talks to the local Orca app the way its own CLI does: one JSON
 // request per line over a unix socket (named pipe on Windows), authorized by
 // the token in Orca's runtime metadata file.
-type orcaRuntime struct {
+type Runtime struct {
 	endpoint string
 	token    string
 	timeout  time.Duration
 }
 
-type orcaAccount struct {
+type account struct {
 	ID    string `json:"id"`
 	Email string `json:"email"`
 }
 
-type orcaAccountState struct {
-	Accounts       []orcaAccount `json:"accounts"`
+type AccountState struct {
+	Accounts       []account `json:"accounts"`
 	CurrentAccount *struct {
 		Email string `json:"email"`
 	} `json:"currentAccount"`
 	AgyInstalled *bool `json:"agyInstalled"`
 }
 
-func (state orcaAccountState) has(email string) bool {
-	return state.id(email) != ""
+func (state AccountState) Has(email string) bool {
+	return state.ID(email) != ""
 }
 
-func (state orcaAccountState) id(email string) string {
+func (state AccountState) ID(email string) string {
 	for _, account := range state.Accounts {
 		if email != "" && strings.EqualFold(account.Email, email) {
 			return account.ID
@@ -50,16 +51,16 @@ func (state orcaAccountState) id(email string) string {
 	return ""
 }
 
-func (state orcaAccountState) current() string {
+func (state AccountState) Current() string {
 	if state.CurrentAccount == nil {
 		return ""
 	}
 	return state.CurrentAccount.Email
 }
 
-var errOrcaUnavailable = errors.New("Orca is not running on this computer. Start Orca and try again")
+var errUnavailable = errors.New("Orca is not running on this computer. Start Orca and try again")
 
-func orcaUserDataPath() (string, error) {
+func userDataPath() (string, error) {
 	if path := os.Getenv("ORCA_USER_DATA_PATH"); path != "" {
 		return path, nil
 	}
@@ -84,14 +85,14 @@ func orcaUserDataPath() (string, error) {
 	return filepath.Join(config, "orca"), nil
 }
 
-func connectOrca() (*orcaRuntime, error) {
-	dir, err := orcaUserDataPath()
+func Connect() (*Runtime, error) {
+	dir, err := userDataPath()
 	if err != nil {
 		return nil, err
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "orca-runtime.json"))
 	if err != nil {
-		return nil, errOrcaUnavailable
+		return nil, errUnavailable
 	}
 	var metadata struct {
 		AuthToken  string `json:"authToken"`
@@ -101,20 +102,20 @@ func connectOrca() (*orcaRuntime, error) {
 		} `json:"transports"`
 	}
 	if json.Unmarshal(data, &metadata) != nil || metadata.AuthToken == "" {
-		return nil, errOrcaUnavailable
+		return nil, errUnavailable
 	}
 	for _, transport := range metadata.Transports {
 		if (transport.Kind == "unix" || transport.Kind == "named-pipe") && transport.Endpoint != "" {
-			return &orcaRuntime{endpoint: transport.Endpoint, token: metadata.AuthToken, timeout: 2 * time.Minute}, nil
+			return &Runtime{endpoint: transport.Endpoint, token: metadata.AuthToken, timeout: 2 * time.Minute}, nil
 		}
 	}
-	return nil, errOrcaUnavailable
+	return nil, errUnavailable
 }
 
-func (orca *orcaRuntime) call(method string, params, result any) error {
-	conn, err := dialOrca(orca.endpoint)
+func (orca *Runtime) call(method string, params, result any) error {
+	conn, err := dial(orca.endpoint)
 	if err != nil {
-		return errOrcaUnavailable
+		return errUnavailable
 	}
 	defer conn.Close()
 
@@ -135,14 +136,14 @@ func (orca *orcaRuntime) call(method string, params, result any) error {
 	done := make(chan outcome, 1)
 	go func() {
 		if _, err := conn.Write(append(request, '\n')); err != nil {
-			done <- outcome{err: errOrcaUnavailable}
+			done <- outcome{err: errUnavailable}
 			return
 		}
 		reader := bufio.NewReaderSize(conn, 64<<10)
 		for {
 			line, err := reader.ReadBytes('\n')
 			if err != nil && (len(line) == 0 || !errors.Is(err, io.EOF)) {
-				done <- outcome{err: errors.New("Orca closed the connection without an answer")}
+				done <- outcome{err: errors.New("Orca closed the connection without a response")}
 				return
 			}
 			var frame struct {
@@ -156,7 +157,7 @@ func (orca *orcaRuntime) call(method string, params, result any) error {
 				} `json:"error"`
 			}
 			if json.Unmarshal(line, &frame) != nil {
-				done <- outcome{err: errors.New("Orca returned an invalid answer")}
+				done <- outcome{err: errors.New("Orca returned an invalid response")}
 				return
 			}
 			if frame.Keepalive != nil || frame.ID != id || frame.OK == nil {
@@ -181,35 +182,35 @@ func (orca *orcaRuntime) call(method string, params, result any) error {
 			return got.err
 		}
 		if err := json.Unmarshal(got.result, result); err != nil {
-			return errors.New("Orca returned an unexpected answer. Update Orca and try again")
+			return errors.New("Orca returned an unexpected response. Update Orca and try again")
 		}
 		return nil
 	case <-time.After(orca.timeout):
-		return errors.New("Orca did not answer in time. If macOS asked for keychain access, allow it and try again")
+		return errors.New("Orca timed out. If macOS asked for keychain access, allow it and try again")
 	}
 }
 
-var orcaHostTarget = map[string]string{"runtime": "host"}
+var hostTarget = map[string]string{"runtime": "host"}
 
-func (orca *orcaRuntime) antigravityAccounts() (orcaAccountState, error) {
-	var state orcaAccountState
-	err := orca.call("accounts.antigravityList", orcaHostTarget, &state)
+func (orca *Runtime) AntigravityAccounts() (AccountState, error) {
+	var state AccountState
+	err := orca.call("accounts.antigravityList", hostTarget, &state)
 	return state, err
 }
 
-// saveCurrentAgyLogin is Orca's "Save current account" button.
-func (orca *orcaRuntime) saveCurrentAgyLogin() (orcaAccountState, error) {
-	var state orcaAccountState
-	err := orca.call("accounts.antigravityAddCurrent", orcaHostTarget, &state)
+// SaveCurrentAgyLogin is Orca's "Save current account" button.
+func (orca *Runtime) SaveCurrentAgyLogin() (AccountState, error) {
+	var state AccountState
+	err := orca.call("accounts.antigravityAddCurrent", hostTarget, &state)
 	return state, err
 }
 
-// selectAntigravityAccount is Orca's account "Select" button. Running agy
+// SelectAntigravityAccount is Orca's account "Select" button. Running agy
 // sessions keep the account they started with.
-func (orca *orcaRuntime) selectAntigravityAccount(id string) (orcaAccountState, error) {
-	var state orcaAccountState
+func (orca *Runtime) SelectAntigravityAccount(id string) (AccountState, error) {
+	var state AccountState
 	err := orca.call("accounts.antigravitySelect", map[string]any{
-		"target":          orcaHostTarget,
+		"target":          hostTarget,
 		"accountId":       id,
 		"runningSessions": "keep",
 	}, &state)

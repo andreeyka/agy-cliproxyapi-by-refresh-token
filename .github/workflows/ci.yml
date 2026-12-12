@@ -22,5 +22,8 @@ jobs:
           go-version-file: go.mod
           cache: false
 
+      - name: Check Go code
+        run: go vet ./...
+
       - name: Run tests
         run: make test
