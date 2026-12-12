@@ -1,10 +1,12 @@
 # AgyGate
 
-[![Latest release][version-badge]](https://github.com/andreeyka/agygate/releases/latest) [![Build status][build-badge]](https://github.com/andreeyka/agygate/actions/workflows/ci.yml?query=branch%3Amain) [![License][license-badge]](LICENSE)
+[![Latest release][version-badge]](https://github.com/andreeyka/agygate/releases/latest) [![Build status][build-badge]](https://github.com/andreeyka/agygate/actions/workflows/ci.yml?query=branch%3Amain) [![License][license-badge]](LICENSE) [![Homebrew Tap][homebrew-badge]](https://github.com/andreeyka/homebrew-tap) [![Scoop Bucket][scoop-badge]](https://github.com/andreeyka/scoop-bucket)
 
 [version-badge]: https://img.shields.io/github/v/release/andreeyka/agygate?style=flat&logo=github&logoColor=white&label=version&color=2563eb
 [build-badge]: https://img.shields.io/github/actions/workflow/status/andreeyka/agygate/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=build
 [license-badge]: https://img.shields.io/github/license/andreeyka/agygate?style=flat&logo=opensourceinitiative&logoColor=white&color=7c3aed
+[homebrew-badge]: https://img.shields.io/badge/Homebrew-tap-d97706?style=flat&logo=homebrew&logoColor=white
+[scoop-badge]: https://img.shields.io/badge/Scoop-bucket-0078d4?style=flat&logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHBhdGggZmlsbD0id2hpdGUiIGQ9Ik0yIDJoOXY5SDJ6bTExIDBoOXY5aC05ek0yIDEzaDl2OUgyem0xMSAwaDl2OWgtOXoiLz48L3N2Zz4=
 
 Use an Antigravity refresh token to export credentials for CLIProxyAPI, add an account to Orca, or sign in to Antigravity CLI (`agy`).
 
