@@ -1,5 +1,11 @@
 # AgyGate
 
+[![Latest release][version-badge]](https://github.com/andreeyka/agygate/releases/latest) [![Build status][build-badge]](https://github.com/andreeyka/agygate/actions/workflows/ci.yml?query=branch%3Amain) [![License][license-badge]](LICENSE)
+
+[version-badge]: https://img.shields.io/github/v/release/andreeyka/agygate?style=flat&logo=github&logoColor=white&label=version&color=2563eb
+[build-badge]: https://img.shields.io/github/actions/workflow/status/andreeyka/agygate/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=build
+[license-badge]: https://img.shields.io/github/license/andreeyka/agygate?style=flat&logo=opensourceinitiative&logoColor=white&color=7c3aed
+
 Use an Antigravity refresh token to export credentials for CLIProxyAPI, add an account to Orca, or sign in to Antigravity CLI (`agy`).
 
 | Command | Result |
