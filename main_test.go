@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -135,7 +134,7 @@ func TestRunCreatesCompleteCredential(t *testing.T) {
 	}
 }
 
-func TestCreateCredentialRotatesTokenAndOnboardsProject(t *testing.T) {
+func TestRunProxyRotatesTokenAndOnboardsProject(t *testing.T) {
 	attempts := 0
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		switch request.URL.Path {
@@ -174,9 +173,13 @@ func TestCreateCredentialRotatesTokenAndOnboardsProject(t *testing.T) {
 	}))
 	defer server.Close()
 
-	credential, err := createCredential(context.Background(), "old-refresh", testClient(server), fixedNow)
-	if err != nil {
-		t.Fatalf("createCredential failed: %v", err)
+	var stdout bytes.Buffer
+	if err := run([]string{"--cpa", "-t", "old-refresh", "--stdout"}, strings.NewReader(""), &stdout, io.Discard, testClient(server), fixedNow); err != nil {
+		t.Fatal(err)
+	}
+	var credential Credential
+	if err := json.Unmarshal(stdout.Bytes(), &credential); err != nil {
+		t.Fatal(err)
 	}
 	if credential.RefreshToken != "new-refresh" || credential.ProjectID != "onboarded-project" {
 		t.Fatalf("unexpected credential: %#v", credential)
@@ -206,12 +209,12 @@ func TestOAuthErrorIsReturnedWithoutCredential(t *testing.T) {
 }
 
 func TestWriteCredentialRequiresForceToOverwrite(t *testing.T) {
-	output := filepath.Join(t.TempDir(), "credential.json")
-	first := Credential{Email: "person@example.com", RefreshToken: "first"}
+	output := filepath.Join(tempHome(t), "credential.json")
+	first := []byte(`{"refresh_token":"first"}`)
 	if _, err := writeCredential(first, output, false); err != nil {
 		t.Fatal(err)
 	}
-	second := Credential{Email: "person@example.com", RefreshToken: "second"}
+	second := []byte(`{"refresh_token":"second"}`)
 	if _, err := writeCredential(second, output, false); err == nil || !strings.Contains(err.Error(), "--force") {
 		t.Fatalf("unexpected overwrite error: %v", err)
 	}

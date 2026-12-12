@@ -26,20 +26,35 @@ const (
 	cloudCodeAPIVersion = "v1internal"
 )
 
-const usage = `Create a CLIProxyAPI Antigravity OAuth credential from a Google refresh token.
+const usage = `Turn an Antigravity refresh token into a CLIProxyAPI credential,
+an Orca account, or the login of the Antigravity CLI (agy).
 
 Usage:
   agy-cliproxyapi-by-refresh-token [options]
 
 Options:
   -t, --refresh-token <token>  Refresh token (or use ANTIGRAVITY_REFRESH_TOKEN/stdin)
-  -o, --output <file>          Destination (default: antigravity-<email>.json)
-      --stdout                Print JSON instead of writing a file
-      --force                 Overwrite the destination file
-  -h, --help                  Show this help
+  -h, --help                   Show this help
+
+Mode (choose one; a terminal shows a menu, scripts default to --cpa):
+      --cpa                    Create a CLIProxyAPI credential file
+      --orca                   Add the account to Orca; agy keeps its current login
+                               (signed-out agy is signed in to the new account)
+      --agy                    Install the login as agy's current account
+
+Options for --cpa:
+  -o, --output <file>          Default: ./antigravity-<email>.json
+      --stdout                 Print JSON instead of writing a file
+      --force                  Replace an existing file
+
+Options for --agy:
+      --force                  Replace an existing agy login without asking
+                               (the replaced login is always backed up)
 
 Examples:
-  agy-cliproxyapi-by-refresh-token -t "1//..." -o auth.json
+  agy-cliproxyapi-by-refresh-token --cpa -o auth.json
+  agy-cliproxyapi-by-refresh-token --orca
+  agy-cliproxyapi-by-refresh-token --agy
   printf '%s' "$ANTIGRAVITY_REFRESH_TOKEN" | agy-cliproxyapi-by-refresh-token
 `
 
@@ -88,6 +103,8 @@ type tokenResponse struct {
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token"`
 	ExpiresIn    int64  `json:"expires_in"`
+	TokenType    string `json:"token_type"`
+	IDToken      string `json:"id_token"`
 }
 
 type errorResponse struct {
@@ -291,34 +308,44 @@ func (c *Client) fetchProjectID(ctx context.Context, accessToken string) (string
 	return c.onboardUser(ctx, accessToken, defaultTierID(loadResponse))
 }
 
-func createCredential(ctx context.Context, refreshToken string, client *Client, now func() time.Time) (Credential, error) {
+type googleLogin struct {
+	token    tokenResponse
+	email    string
+	issuedAt time.Time
+}
+
+func (c *Client) login(ctx context.Context, refreshToken string, now func() time.Time) (googleLogin, error) {
 	refreshToken = nonEmpty(refreshToken)
 	if refreshToken == "" || strings.IndexFunc(refreshToken, unicode.IsSpace) >= 0 {
-		return Credential{}, errors.New("refresh token is empty or contains whitespace")
+		return googleLogin{}, errors.New("refresh token is empty or contains whitespace")
 	}
-	token, err := client.refreshAccessToken(ctx, refreshToken)
+	token, err := c.refreshAccessToken(ctx, refreshToken)
 	if err != nil {
-		return Credential{}, err
+		return googleLogin{}, err
 	}
-	email, err := client.fetchEmail(ctx, token.AccessToken)
+	issuedAt := now().UTC()
+	email, err := c.fetchEmail(ctx, token.AccessToken)
 	if err != nil {
-		return Credential{}, err
+		return googleLogin{}, err
 	}
-	projectID, err := client.fetchProjectID(ctx, token.AccessToken)
-	if err != nil {
-		return Credential{}, err
-	}
-	timestamp := now().UTC()
+	return googleLogin{token: token, email: email, issuedAt: issuedAt}, nil
+}
+
+func (login googleLogin) expiry() string {
+	return login.issuedAt.Add(time.Duration(login.token.ExpiresIn) * time.Second).Format(time.RFC3339)
+}
+
+func (login googleLogin) proxyCredential(projectID string) Credential {
 	return Credential{
 		Type:         "antigravity",
-		AccessToken:  token.AccessToken,
-		RefreshToken: token.RefreshToken,
-		ExpiresIn:    token.ExpiresIn,
-		Timestamp:    timestamp.UnixMilli(),
-		Expired:      timestamp.Add(time.Duration(token.ExpiresIn) * time.Second).Format(time.RFC3339),
-		Email:        email,
+		AccessToken:  login.token.AccessToken,
+		RefreshToken: login.token.RefreshToken,
+		ExpiresIn:    login.token.ExpiresIn,
+		Timestamp:    login.issuedAt.UnixMilli(),
+		Expired:      login.expiry(),
+		Email:        login.email,
 		ProjectID:    projectID,
-	}, nil
+	}
 }
 
 func credentialFileName(email string) (string, error) {
@@ -334,60 +361,12 @@ func credentialFileName(email string) (string, error) {
 	return "antigravity-" + email + ".json", nil
 }
 
-func marshalCredential(credential Credential) ([]byte, error) {
+func marshalCredential(credential any) ([]byte, error) {
 	data, err := json.MarshalIndent(credential, "", "  ")
 	if err != nil {
 		return nil, err
 	}
 	return append(data, '\n'), nil
-}
-
-func writeCredential(credential Credential, output string, force bool) (string, error) {
-	if output == "" {
-		var err error
-		output, err = credentialFileName(credential.Email)
-		if err != nil {
-			return "", err
-		}
-	}
-	destination, err := filepath.Abs(output)
-	if err != nil {
-		return "", err
-	}
-	if err := os.MkdirAll(filepath.Dir(destination), 0o700); err != nil {
-		return "", fmt.Errorf("create destination directory: %w", err)
-	}
-	if info, err := os.Lstat(destination); err == nil && !info.Mode().IsRegular() {
-		return "", errors.New("destination exists and is not a regular file")
-	}
-	flags := os.O_WRONLY | os.O_CREATE
-	if force {
-		flags |= os.O_TRUNC
-	} else {
-		flags |= os.O_EXCL
-	}
-	file, err := os.OpenFile(destination, flags, 0o600)
-	if err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return "", fmt.Errorf("destination already exists (use --force): %s", destination)
-		}
-		return "", fmt.Errorf("create credential: %w", err)
-	}
-	data, err := marshalCredential(credential)
-	if err == nil {
-		_, err = file.Write(data)
-	}
-	closeErr := file.Close()
-	if err != nil {
-		return "", fmt.Errorf("write credential: %w", err)
-	}
-	if closeErr != nil {
-		return "", fmt.Errorf("close credential: %w", closeErr)
-	}
-	if err := os.Chmod(destination, 0o600); err != nil {
-		return "", fmt.Errorf("set credential permissions: %w", err)
-	}
-	return destination, nil
 }
 
 func readRefreshToken(input string, stdin io.Reader) (string, error) {
@@ -396,10 +375,8 @@ func readRefreshToken(input string, stdin io.Reader) (string, error) {
 		refreshToken = nonEmpty(os.Getenv("ANTIGRAVITY_REFRESH_TOKEN"))
 	}
 	if refreshToken == "" {
-		if file, ok := stdin.(*os.File); ok {
-			if info, err := file.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 {
-				return "", errors.New("provide a refresh token with --refresh-token, ANTIGRAVITY_REFRESH_TOKEN, or stdin\n\n" + usage)
-			}
+		if stdin == nil || isTerminal(stdin) {
+			return "", errors.New("provide a refresh token with --refresh-token, ANTIGRAVITY_REFRESH_TOKEN, or stdin\n\n" + usage)
 		}
 		data, err := io.ReadAll(stdin)
 		if err != nil {
@@ -418,12 +395,18 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, client *Clien
 	var output string
 	var printStdout bool
 	var force bool
+	var cpa bool
+	var orca bool
+	var agy bool
 	flags.StringVar(&refreshToken, "refresh-token", "", "")
 	flags.StringVar(&refreshToken, "t", "", "")
 	flags.StringVar(&output, "output", "", "")
 	flags.StringVar(&output, "o", "", "")
 	flags.BoolVar(&printStdout, "stdout", false, "")
 	flags.BoolVar(&force, "force", false, "")
+	flags.BoolVar(&cpa, "cpa", false, "")
+	flags.BoolVar(&orca, "orca", false, "")
+	flags.BoolVar(&agy, "agy", false, "")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			_, err := io.WriteString(stdout, usage)
@@ -434,30 +417,136 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, client *Clien
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected positional arguments: %s", strings.Join(flags.Args(), " "))
 	}
+	mode := ""
+	for _, chosen := range []struct {
+		set  bool
+		name string
+	}{{cpa, formatProxy}, {orca, formatOrca}, {agy, actionAgy}} {
+		if chosen.set {
+			if mode != "" {
+				return errors.New("choose only one mode: --cpa, --orca or --agy")
+			}
+			mode = chosen.name
+		}
+	}
+	if mode == formatOrca && (printStdout || output != "" || force) {
+		return errors.New("--stdout, --output and --force are not used with --orca: it adds the account to Orca")
+	}
+	if mode == actionAgy && (printStdout || output != "") {
+		return errors.New("--stdout and --output are for --cpa; --agy installs the login into agy itself")
+	}
 	if printStdout && output != "" {
 		return errors.New("--stdout and --output cannot be used together")
 	}
-	refreshToken, err := readRefreshToken(refreshToken, stdin)
+	if output != "" && isAgyTokenFile(output) {
+		return errors.New("to install a login into agy use --agy instead of --output")
+	}
+	interactive := isTerminal(stdin) && isTerminal(stderr)
+	if interactive {
+		stdin = lineReader(stdin)
+	}
+	promptForFormat := !printStdout && output == "" && interactive && isTerminal(stdout)
+	format, err := selectFormat(mode, promptForFormat, stdin, stderr)
 	if err != nil {
 		return err
 	}
-	credential, err := createCredential(context.Background(), refreshToken, client, now)
+	switch format {
+	case actionAgy:
+		return installAgy(refreshToken, force, interactive, stdin, stderr, client, now)
+	case formatOrca:
+		return addToOrca(refreshToken, stdin, stderr, client, now)
+	}
+	ctx := context.Background()
+	if output != "" {
+		if _, err := mayReplaceDestination(output, force); err != nil {
+			return err
+		}
+	}
+	refreshToken, err = readRefreshToken(refreshToken, stdin)
+	if err != nil {
+		return err
+	}
+	login, err := client.login(ctx, refreshToken, now)
+	if err != nil {
+		return err
+	}
+	projectID, err := client.fetchProjectID(ctx, login.token.AccessToken)
+	if err != nil {
+		return err
+	}
+	data, err := marshalCredential(login.proxyCredential(projectID))
 	if err != nil {
 		return err
 	}
 	if printStdout {
-		data, err := marshalCredential(credential)
-		if err != nil {
-			return err
-		}
 		_, err = stdout.Write(data)
 		return err
 	}
-	destination, err := writeCredential(credential, output, force)
+	if output == "" {
+		output, err = credentialFileName(login.email)
+		if err != nil {
+			return err
+		}
+	}
+	destination, err := writeCredential(data, output, force)
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(stderr, "Saved CLIProxyAPI credential for %s: %s\n", credential.Email, destination)
+	_, err = fmt.Fprintf(stderr, "Saved CLIProxyAPI credential for %s: %s\n", login.email, destination)
+	return err
+}
+
+// installAgy makes the login agy's current account. It touches only agy's own
+// store and keeps a backup of a login it replaces.
+func installAgy(refreshToken string, force, interactive bool, stdin io.Reader, stderr io.Writer, client *Client, now func() time.Time) error {
+	store, err := currentAgyStore()
+	if err != nil {
+		return err
+	}
+	before, err := store.inspect()
+	if err != nil {
+		return err
+	}
+	if before.exists && !force {
+		if !interactive {
+			return fmt.Errorf("agy already has a login in %s. Use --force to replace it; the current login will be backed up", before.location(store))
+		}
+		ok, err := confirm(lineReader(stdin), stderr, fmt.Sprintf("В agy уже есть вход (%s). Он будет заменён, а резервная копия сохранится в %s. Продолжить?", before.location(store), filepath.Dir(store.path)))
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errors.New("cancelled; the current agy login was not changed")
+		}
+	}
+	refreshToken, err = readRefreshToken(refreshToken, stdin)
+	if err != nil {
+		return err
+	}
+	login, err := client.login(context.Background(), refreshToken, now)
+	if err != nil {
+		return err
+	}
+	data, err := marshalCredential(login.agyCredential())
+	if err != nil {
+		return err
+	}
+	backup := ""
+	if before.exists {
+		backup, err = store.backup(before, func() string { return now().UTC().Format("20060102T150405Z") })
+		if err != nil {
+			return err
+		}
+	}
+	if err := store.install(before, data); err != nil {
+		return err
+	}
+	if backup != "" {
+		if _, err := fmt.Fprintf(stderr, "Warning: replaced the previous agy login. Backup: %s\n", backup); err != nil {
+			return err
+		}
+	}
+	_, err = fmt.Fprintf(stderr, "Installed agy login for %s in %s\n", login.email, before.location(store))
 	return err
 }
 

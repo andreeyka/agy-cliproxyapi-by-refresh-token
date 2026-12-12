@@ -1,5 +1,8 @@
 /dist/
 /.tmp/
 /antigravity-*.json
+orca-*.json
+antigravity-oauth-token
 /auth.json
 *.tmp
+/agy-cliproxyapi-by-refresh-token
