@@ -69,6 +69,7 @@ func addToOrca(refreshToken string, stdin io.Reader, stderr io.Writer, client *C
 	}
 
 	previous := "signed out"
+	previousID := ""
 	if before.exists {
 		if _, err := io.WriteString(stderr, agyRunningWarning(login.email)); err != nil {
 			return err
@@ -79,7 +80,8 @@ func addToOrca(refreshToken string, stdin io.Reader, stderr io.Writer, client *C
 			return fmt.Errorf("save the current agy account in Orca (nothing was changed): %w", err)
 		}
 		previous = saved.current()
-		if previous == "" || !saved.has(previous) {
+		previousID = saved.id(previous)
+		if previous == "" || previousID == "" {
 			return errors.New("Orca did not confirm saving the current agy account. Nothing was changed")
 		}
 		latest, err := store.inspect()
@@ -112,7 +114,7 @@ func addToOrca(refreshToken string, stdin io.Reader, stderr io.Writer, client *C
 		_, err = fmt.Fprintf(stderr, "Added %s to Orca. agy had no login and is now signed in to it.\n", login.email)
 		return err
 	}
-	if err := restoreAgyLogin(store, before, login.email); err != nil {
+	if err := switchBack(orca, store, before, previousID, previous, login.email); err != nil {
 		return restoreFailed(store, before, previous, err, saveErr == nil, stderr, now)
 	}
 	if saveErr != nil {
@@ -144,6 +146,30 @@ func sameAgyLogin(state agyState, orcaCurrent string, saved bool) error {
 		mine = "no login"
 	}
 	return fmt.Errorf("Orca sees %s in agy, but this terminal sees %s. Run the command in the same environment as Orca (not over SSH or in WSL for desktop Orca). Nothing was changed", orcaCurrent, mine)
+}
+
+// switchBack returns agy to the previous account through Orca's own account
+// switch, so Orca also records it as the current account. Running sessions are
+// kept. Writing the previous login directly is the fallback.
+func switchBack(orca *orcaRuntime, store agyStore, before agyState, previousID, previous, email string) error {
+	isPrevious := func() bool {
+		current, err := store.inspect()
+		if err != nil || !current.exists {
+			return false
+		}
+		if mine := loginEmail(current.data); mine != "" {
+			return strings.EqualFold(mine, previous)
+		}
+		return bytes.Equal(current.data, before.data)
+	}
+	if _, err := orca.selectAntigravityAccount(previousID); err == nil && isPrevious() {
+		return nil
+	}
+	err := restoreAgyLogin(store, before, email)
+	if err != nil && isPrevious() {
+		return nil // Orca switched back after all
+	}
+	return err
 }
 
 // restoreAgyLogin puts the previous login back, replacing only the account
