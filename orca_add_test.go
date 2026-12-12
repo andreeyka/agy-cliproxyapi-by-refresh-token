@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -28,6 +29,8 @@ type fakeOrca struct {
 	current  string // overrides the login Orca sees, when set
 	failNew  bool   // refuse to save new@example.com
 	rewrite  bool   // rewrite agy's login while saving it
+	noSelect bool   // Orca without account switching
+	saved    map[string][]byte
 }
 
 func startFakeOrca(t *testing.T, login string, accounts ...string) *fakeOrca {
@@ -51,7 +54,7 @@ func startFakeOrca(t *testing.T, login string, accounts ...string) *fakeOrca {
 		t.Fatal(err)
 	}
 	t.Setenv("ORCA_USER_DATA_PATH", dir)
-	orca := &fakeOrca{t: t, login: login, accounts: accounts}
+	orca := &fakeOrca{t: t, login: login, accounts: accounts, saved: map[string][]byte{}}
 	go func() {
 		for {
 			conn, err := listener.Accept()
@@ -72,29 +75,51 @@ func (orca *fakeOrca) serve(conn net.Conn) {
 	}
 	var request struct {
 		ID, AuthToken, Method string
-		Params                map[string]string
+		Params                struct {
+			Runtime         string
+			Target          struct{ Runtime string }
+			AccountID       string
+			RunningSessions string
+		}
 	}
-	if json.Unmarshal(line, &request) != nil || request.AuthToken != "secret-token" || request.Params["runtime"] != "host" {
+	if json.Unmarshal(line, &request) != nil || request.AuthToken != "secret-token" ||
+		request.Params.Runtime != "host" && request.Params.Target.Runtime != "host" {
 		orca.t.Errorf("bad request: %s", line)
 		return
 	}
 	orca.mu.Lock()
 	defer orca.mu.Unlock()
 	orca.calls = append(orca.calls, request.Method)
+	fail := func(message string) {
+		fmt.Fprintf(conn, `{"id":%q,"ok":false,"error":{"code":"failed","message":%q}}`+"\n", request.ID, message)
+	}
+	if request.Method == "accounts.antigravitySelect" {
+		if request.Params.RunningSessions != "keep" {
+			orca.t.Errorf("select would disturb running sessions: %s", line)
+		}
+		index, err := strconv.Atoi(request.Params.AccountID)
+		if orca.noSelect || err != nil || index < 0 || index >= len(orca.accounts) {
+			fail("Antigravity account was not found.")
+			return
+		}
+		os.WriteFile(orca.login, orca.saved[orca.accounts[index]], 0o600)
+	}
 	current := orca.current
 	if data, err := os.ReadFile(orca.login); err == nil && current == "" {
 		current = loginEmail(data)
 		if request.Method == "accounts.antigravityAddCurrent" {
 			if orca.failNew && current == "new@example.com" {
-				fmt.Fprintf(conn, `{"id":%q,"ok":false,"error":{"code":"failed","message":"vault is locked"}}`+"\n", request.ID)
+				fail("vault is locked")
 				return
 			}
 			if orca.rewrite {
-				os.WriteFile(orca.login, append(bytes.TrimSpace(data), ' '), 0o600)
+				data = append(bytes.TrimSpace(data), ' ')
+				os.WriteFile(orca.login, data, 0o600)
 			}
 			if !orca.hasLocked(current) {
 				orca.accounts = append(orca.accounts, current)
 			}
+			orca.saved[current] = data
 		}
 	}
 	state := map[string]any{"accounts": []map[string]string{}, "currentAccount": nil, "agyInstalled": true}
@@ -177,7 +202,7 @@ func TestOrcaAddKeepsCurrentLogin(t *testing.T) {
 		}
 		accounts, calls := orca.snapshot()
 		if strings.Join(accounts, ",") != "old@example.com,new@example.com" ||
-			strings.Join(calls, ",") != "accounts.antigravityList,accounts.antigravityAddCurrent,accounts.antigravityAddCurrent" {
+			strings.Join(calls, ",") != "accounts.antigravityList,accounts.antigravityAddCurrent,accounts.antigravityAddCurrent,accounts.antigravitySelect" {
 			t.Fatalf("unexpected Orca state: %v %v", accounts, calls)
 		}
 		want := oldLogin
@@ -312,4 +337,17 @@ func TestOrcaAddWarnsAboutRunningAgy(t *testing.T) {
 			t.Errorf("%+v: unexpected log %q", tc, log)
 		}
 	}
+}
+
+func TestOrcaAddRestoresWithoutOrcaSelect(t *testing.T) {
+	path := orcaTestHome(t, true)
+	orca := startFakeOrca(t, path)
+	orca.noSelect = true
+	if _, err := runOrca(t, agyTestClient(t, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if accounts, _ := orca.snapshot(); strings.Join(accounts, ",") != "old@example.com,new@example.com" {
+		t.Fatalf("unexpected Orca accounts: %v", accounts)
+	}
+	assertLogin(t, path, oldLogin)
 }

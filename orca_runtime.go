@@ -38,12 +38,16 @@ type orcaAccountState struct {
 }
 
 func (state orcaAccountState) has(email string) bool {
+	return state.id(email) != ""
+}
+
+func (state orcaAccountState) id(email string) string {
 	for _, account := range state.Accounts {
-		if strings.EqualFold(account.Email, email) {
-			return true
+		if email != "" && strings.EqualFold(account.Email, email) {
+			return account.ID
 		}
 	}
-	return false
+	return ""
 }
 
 func (state orcaAccountState) current() string {
@@ -197,5 +201,17 @@ func (orca *orcaRuntime) antigravityAccounts() (orcaAccountState, error) {
 func (orca *orcaRuntime) saveCurrentAgyLogin() (orcaAccountState, error) {
 	var state orcaAccountState
 	err := orca.call("accounts.antigravityAddCurrent", orcaHostTarget, &state)
+	return state, err
+}
+
+// selectAntigravityAccount is Orca's account "Select" button. Running agy
+// sessions keep the account they started with.
+func (orca *orcaRuntime) selectAntigravityAccount(id string) (orcaAccountState, error) {
+	var state orcaAccountState
+	err := orca.call("accounts.antigravitySelect", map[string]any{
+		"target":          orcaHostTarget,
+		"accountId":       id,
+		"runningSessions": "keep",
+	}, &state)
 	return state, err
 }
