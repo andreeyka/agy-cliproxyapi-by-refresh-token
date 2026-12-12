@@ -1,0 +1,64 @@
+version: 2
+project_name: agygate
+dist: dist/release
+
+builds:
+  - main: .
+    binary: agygate
+    env:
+      - CGO_ENABLED=0
+    goos: [darwin, linux, windows]
+    goarch: [amd64, arm64]
+    ignore:
+      - goos: windows
+        goarch: arm64
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X github.com/andreeyka/agygate/internal/cli.version={{ .Version }}
+
+archives:
+  - name_template: "agygate-v{{ .Version }}-{{ .Os }}-{{ .Arch }}"
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files:
+      - LICENSE
+      - THIRD_PARTY_NOTICES
+      - README.md
+
+nfpms:
+  - package_name: agygate
+    formats: [deb, rpm]
+    file_name_template: "agygate-v{{ .Version }}-{{ .Os }}-{{ .Arch }}"
+    bindir: /usr/bin
+    homepage: https://github.com/andreeyka/agygate
+    maintainer: andreeyka <3373442+andreeyka@users.noreply.github.com>
+    description: Set up CLIProxyAPI, Orca, or Antigravity CLI from a refresh token
+    license: MIT
+    section: utils
+    priority: optional
+    contents:
+      - src: LICENSE
+        dst: /usr/share/doc/agygate/LICENSE
+      - src: THIRD_PARTY_NOTICES
+        dst: /usr/share/doc/agygate/THIRD_PARTY_NOTICES
+      - src: README.md
+        dst: /usr/share/doc/agygate/README.md
+
+checksum:
+  name_template: SHA256SUMS
+  algorithm: sha256
+
+snapshot:
+  version_template: "{{ .Version }}-snapshot.{{ .ShortCommit }}"
+
+changelog:
+  use: github-native
+
+release:
+  github:
+    owner: andreeyka
+    name: agygate
+  name_template: "AgyGate {{ .Tag }}"
+  prerelease: auto

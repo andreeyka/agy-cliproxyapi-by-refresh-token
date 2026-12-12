@@ -7,12 +7,26 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime/debug"
 	"strings"
 	"time"
 
 	"github.com/andreeyka/agygate/internal/antigravity"
 	"github.com/andreeyka/agygate/internal/credentials"
 )
+
+// GoReleaser sets version at link time. go install records the module version.
+var version string
+
+func buildVersion() string {
+	if version != "" {
+		return version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return strings.TrimPrefix(info.Main.Version, "v")
+	}
+	return "dev"
+}
 
 // Run executes AgyGate with the supplied arguments and streams.
 func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
@@ -41,6 +55,7 @@ Options:
       --stdout               Write JSON to stdout (--cpa only, no --output).
       --force                Overwrite a file (--cpa) or replace the current
                              login without prompting (--agy, backup included).
+      --version              Show the version and exit.
   -h, --help                 Show this help and exit.
 
 Token sources, in order of precedence:
@@ -87,6 +102,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, client *antig
 	flags := flag.NewFlagSet("agygate", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.Usage = func() {}
+	showVersion := flags.Bool("version", false, "")
 	var refreshToken string
 	var output string
 	var printStdout bool
@@ -109,6 +125,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, client *antig
 			return err
 		}
 		return fmt.Errorf("%w\nRun 'agygate --help' for usage.", err)
+	}
+	if *showVersion {
+		_, err := fmt.Fprintln(stdout, "AgyGate", buildVersion())
+		return err
 	}
 	if flags.NArg() != 0 {
 		return errors.New("unexpected positional argument. Run 'agygate --help' for usage.")
